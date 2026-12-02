@@ -1,0 +1,5 @@
+-keep class com.neitl.sms.receiver.SmsDeliverReceiver { *; }
+-keep class com.neitl.sms.receiver.MmsDeliverReceiver { *; }
+-keep class com.neitl.sms.receiver.SmsSentReceiver { *; }
+-keep class com.neitl.sms.service.HeadlessSmsSendService { *; }
+-keep class com.neitl.sms.ui.ComposeSmsActivity { *; }
