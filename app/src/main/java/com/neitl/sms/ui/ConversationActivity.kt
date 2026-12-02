@@ -3,6 +3,7 @@ package com.neitl.sms.ui
 import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -10,9 +11,11 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.provider.Telephony
 import android.text.InputType
 import android.text.TextUtils
@@ -76,17 +79,21 @@ class ConversationActivity : AppCompatActivity() {
         }
     }
 
+    private val debouncedRefresh = Runnable {
+        refreshMessages()
+    }
+
     private val smsUpdatedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == SmsRepository.ACTION_SMS_UPDATED) {
-                refreshMessages()
+                scheduleRefreshMessages()
             }
         }
     }
 
     private val smsContentObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
-            refreshMessages()
+            scheduleRefreshMessages()
         }
     }
 
@@ -99,7 +106,7 @@ class ConversationActivity : AppCompatActivity() {
         threadId = intent.getLongExtra(EXTRA_THREAD_ID, -1L)
         address = intent.getStringExtra(EXTRA_ADDRESS).orEmpty().trim()
         contactName = intent.getStringExtra(EXTRA_CONTACT_NAME)
-        val draftBody = intent.getStringExtra(EXTRA_DRAFT_BODY)
+        val draftBody = SmsUtils.sanitizeBody(intent.getStringExtra(EXTRA_DRAFT_BODY))
 
         if (address.isEmpty() && threadId <= 0L) {
             finish()
@@ -148,6 +155,7 @@ class ConversationActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        mainHandler.removeCallbacks(debouncedRefresh)
         if (receiverRegistered) {
             try {
                 unregisterReceiver(smsUpdatedReceiver)
@@ -168,6 +176,7 @@ class ConversationActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         executor.shutdown()
         super.onDestroy()
     }
@@ -370,36 +379,50 @@ class ConversationActivity : AppCompatActivity() {
         }
     }
 
+    private fun scheduleRefreshMessages() {
+        mainHandler.removeCallbacks(debouncedRefresh)
+        mainHandler.postDelayed(debouncedRefresh, REFRESH_DEBOUNCE_MS)
+    }
+
     private fun resolveMetadataAndLoad() {
-        executor.execute {
-            if (contactName.isNullOrBlank() && address.isNotBlank()) {
-                contactName = SmsRepository.resolveContactName(this, address)
+        if (executor.isShutdown) return
+        try {
+            executor.execute {
+                if (contactName.isNullOrBlank() && address.isNotBlank()) {
+                    contactName = SmsRepository.resolveContactName(this, address)
+                }
+                if (threadId <= 0L && address.isNotBlank()) {
+                    threadId = SmsRepository.resolveThreadId(this, address)
+                }
+                SmsRepository.markThreadRead(this, threadId, address)
+                val messages = SmsRepository.loadMessages(this, threadId, address)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    updateHeaderText()
+                    renderMessages(messages)
+                }
             }
-            if (threadId <= 0L && address.isNotBlank()) {
-                threadId = SmsRepository.resolveThreadId(this, address)
-            }
-            SmsRepository.markThreadRead(this, threadId, address)
-            val messages = SmsRepository.loadMessages(this, threadId, address)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                updateHeaderText()
-                renderMessages(messages)
-            }
+        } catch (_: Exception) {
+            // Executor shutting down
         }
     }
 
     private fun refreshMessages() {
-        if (!SmsRepository.hasReadSmsPermission(this)) return
-        executor.execute {
-            if (threadId <= 0L && address.isNotBlank()) {
-                threadId = SmsRepository.resolveThreadId(this, address)
+        if (!SmsRepository.hasReadSmsPermission(this) || executor.isShutdown) return
+        try {
+            executor.execute {
+                if (threadId <= 0L && address.isNotBlank()) {
+                    threadId = SmsRepository.resolveThreadId(this, address)
+                }
+                SmsRepository.markThreadRead(this, threadId, address)
+                val messages = SmsRepository.loadMessages(this, threadId, address)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    renderMessages(messages)
+                }
             }
-            SmsRepository.markThreadRead(this, threadId, address)
-            val messages = SmsRepository.loadMessages(this, threadId, address)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                renderMessages(messages)
-            }
+        } catch (_: Exception) {
+            // Executor shutting down
         }
     }
 
@@ -424,26 +447,31 @@ class ConversationActivity : AppCompatActivity() {
     }
 
     private fun performSend(text: String) {
+        if (executor.isShutdown) return
         inputEdit.setText("")
         sendBtn.isEnabled = false
-        executor.execute {
-            val result = SmsRepository.sendSms(this, address, text)
-            if (threadId <= 0L && address.isNotBlank()) {
-                threadId = SmsRepository.resolveThreadId(this, address)
-            }
-            val messages = SmsRepository.loadMessages(this, threadId, address)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                sendBtn.isEnabled = true
-                if (result.isFailure) {
-                    Toast.makeText(
-                        this,
-                        "Ошибка отправки: ${result.exceptionOrNull()?.localizedMessage ?: "неизвестно"}",
-                        Toast.LENGTH_SHORT
-                    ).show()
+        try {
+            executor.execute {
+                val result = SmsRepository.sendSms(this, address, text)
+                if (threadId <= 0L && address.isNotBlank()) {
+                    threadId = SmsRepository.resolveThreadId(this, address)
                 }
-                renderMessages(messages)
+                val messages = SmsRepository.loadMessages(this, threadId, address)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    sendBtn.isEnabled = true
+                    if (result.isFailure) {
+                        Toast.makeText(
+                            this,
+                            "Ошибка отправки: ${result.exceptionOrNull()?.localizedMessage ?: "неизвестно"}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    renderMessages(messages)
+                }
             }
+        } catch (_: Exception) {
+            sendBtn.isEnabled = true
         }
     }
 
@@ -463,7 +491,13 @@ class ConversationActivity : AppCompatActivity() {
 
     private fun copyMessage(msg: SmsMessage) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("sms", msg.body))
+        val clip = ClipData.newPlainText("sms", msg.body)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
         Toast.makeText(this, getString(R.string.copied_to_clipboard), Toast.LENGTH_SHORT).show()
     }
 
@@ -474,5 +508,6 @@ class ConversationActivity : AppCompatActivity() {
         const val EXTRA_ADDRESS = "extra_address"
         const val EXTRA_CONTACT_NAME = "extra_contact_name"
         const val EXTRA_DRAFT_BODY = "extra_draft_body"
+        private const val REFRESH_DEBOUNCE_MS = 250L
     }
 }

@@ -18,6 +18,7 @@ class ThreadAdapter(
 ) : RecyclerView.Adapter<ThreadAdapter.ThreadViewHolder>() {
 
     private val items = ArrayList<SmsThread>()
+    private var paletteVersion = 0
 
     fun submitList(newItems: List<SmsThread>) {
         items.clear()
@@ -26,7 +27,9 @@ class ThreadAdapter(
     }
 
     fun updatePalette(newPalette: ThemePalette) {
+        if (palette.id == newPalette.id) return
         palette = newPalette
+        paletteVersion++
         notifyDataSetChanged()
     }
 
@@ -47,6 +50,7 @@ class ThreadAdapter(
             minimumHeight = dp(64)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = ThemeManager.rowRippleDrawable(palette)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -126,7 +130,7 @@ class ThreadAdapter(
         root.addView(content)
         root.addView(divider)
 
-        return ThreadViewHolder(root, content, unreadDot, titleView, timeView, snippetView, badgeView, divider)
+        return ThreadViewHolder(root, content, unreadDot, titleView, timeView, snippetView, badgeView, divider, paletteVersion)
     }
 
     override fun onBindViewHolder(holder: ThreadViewHolder, position: Int) {
@@ -134,7 +138,10 @@ class ThreadAdapter(
         val p = palette
         val hasUnread = item.unreadCount > 0
 
-        holder.content.background = ThemeManager.rowRippleDrawable(p)
+        if (holder.appliedPaletteVersion != paletteVersion) {
+            holder.content.background = ThemeManager.rowRippleDrawable(p)
+            holder.appliedPaletteVersion = paletteVersion
+        }
         holder.divider.setBackgroundColor(p.border)
 
         holder.unreadDot.visibility = if (hasUnread) View.VISIBLE else View.GONE
@@ -173,6 +180,7 @@ class ThreadAdapter(
         val timeView: TextView,
         val snippetView: TextView,
         val badgeView: TextView,
-        val divider: View
+        val divider: View,
+        var appliedPaletteVersion: Int
     ) : RecyclerView.ViewHolder(root)
 }

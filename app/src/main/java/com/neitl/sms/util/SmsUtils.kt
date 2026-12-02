@@ -12,6 +12,25 @@ import java.util.Locale
 
 object SmsUtils {
 
+    const val MAX_BODY_LENGTH = 4000
+    const val MAX_RECIPIENTS = 20
+
+    fun sanitizeBody(raw: String?, maxLength: Int = MAX_BODY_LENGTH): String {
+        if (raw.isNullOrEmpty()) return ""
+        val trimmed = raw.trim()
+        return if (trimmed.length <= maxLength) trimmed else trimmed.substring(0, maxLength)
+    }
+
+    fun capRecipients(recipients: List<String>, maxCount: Int = MAX_RECIPIENTS): List<String> {
+        if (recipients.isEmpty() || maxCount <= 0) return emptyList()
+        return recipients.asSequence()
+            .map { normalizePhone(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(maxCount)
+            .toList()
+    }
+
     /**
      * Normalizes a phone number or sender ID.
      * - If the input contains letters (alphanumeric sender like "Sberbank", "MTS"), returns trimmed string.

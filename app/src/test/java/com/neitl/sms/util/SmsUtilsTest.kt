@@ -135,4 +135,17 @@ class SmsUtilsTest {
         assertEquals(20, truncated.length)
         assertTrue(truncated.endsWith("…"))
     }
+
+    @Test
+    fun sanitizeBodyAndCapRecipients_enforceLimits() {
+        val huge = "x".repeat(5000)
+        assertEquals(SmsUtils.MAX_BODY_LENGTH, SmsUtils.sanitizeBody(huge).length)
+        assertEquals("", SmsUtils.sanitizeBody("   "))
+        assertEquals("", SmsUtils.sanitizeBody(null))
+
+        val many = (1..35).map { "+799900000${it.toString().padStart(2, '0')}" }
+        val capped = SmsUtils.capRecipients(many)
+        assertEquals(SmsUtils.MAX_RECIPIENTS, capped.size)
+        assertEquals("+79990000001", capped.first())
+    }
 }

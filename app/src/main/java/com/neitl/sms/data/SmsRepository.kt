@@ -18,6 +18,20 @@ import com.neitl.sms.util.SmsUtils
 object SmsRepository {
 
     const val ACTION_SMS_UPDATED = "com.neitl.sms.ACTION_SMS_UPDATED"
+    private const val CONTACTS_CACHE_TTL_MS = 60_000L
+    private const val MAX_THREAD_SCAN_ROWS = 2000
+    private const val MAX_MESSAGES_PER_THREAD = 200
+
+    @Volatile
+    private var cachedContactMap: Map<String, String>? = null
+
+    @Volatile
+    private var cachedContactMapTimeMs: Long = 0L
+
+    fun invalidateContactsCache() {
+        cachedContactMap = null
+        cachedContactMapTimeMs = 0L
+    }
 
     fun notifySmsUpdated(context: Context) {
         val intent = Intent(ACTION_SMS_UPDATED).apply {
@@ -69,14 +83,21 @@ object SmsRepository {
         return result
     }
 
-    fun loadContactNameMap(context: Context): Map<String, String> {
+    fun loadContactNameMap(context: Context, forceRefresh: Boolean = false): Map<String, String> {
         if (!hasReadContactsPermission(context)) return emptyMap()
+        val now = System.currentTimeMillis()
+        val cached = cachedContactMap
+        if (!forceRefresh && cached != null && (now - cachedContactMapTimeMs) < CONTACTS_CACHE_TTL_MS) {
+            return cached
+        }
         val map = HashMap<String, String>()
         for (c in loadContacts(context)) {
             if (!map.containsKey(c.matchKey)) {
                 map[c.matchKey] = c.name
             }
         }
+        cachedContactMap = map
+        cachedContactMapTimeMs = now
         return map
     }
 
@@ -136,7 +157,7 @@ object SmsRepository {
                 val readIdx = cursor.getColumnIndex(Telephony.Sms.READ)
                 val statusIdx = cursor.getColumnIndex(Telephony.Sms.STATUS)
 
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && raw.size < MAX_THREAD_SCAN_ROWS) {
                     val address = cursor.getString(addrIdx)?.trim().orEmpty()
                     if (address.isEmpty()) continue
                     raw.add(
@@ -185,7 +206,7 @@ object SmsRepository {
                 projection,
                 selection,
                 selectionArgs,
-                "${Telephony.Sms.DATE} ASC, ${Telephony.Sms._ID} ASC"
+                "${Telephony.Sms.DATE} DESC, ${Telephony.Sms._ID} DESC"
             )?.use { cursor ->
                 val idIdx = cursor.getColumnIndex(Telephony.Sms._ID)
                 val tidIdx = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
@@ -196,7 +217,7 @@ object SmsRepository {
                 val readIdx = cursor.getColumnIndex(Telephony.Sms.READ)
                 val statusIdx = cursor.getColumnIndex(Telephony.Sms.STATUS)
 
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && result.size < MAX_MESSAGES_PER_THREAD) {
                     val rowAddr = cursor.getString(addrIdx)?.trim().orEmpty()
                     if (!useThreadId && targetKey.isNotEmpty() && SmsUtils.phoneMatchKey(rowAddr) != targetKey) {
                         continue
@@ -218,6 +239,7 @@ object SmsRepository {
         } catch (_: Exception) {
             return emptyList()
         }
+        result.reverse()
         return result
     }
 

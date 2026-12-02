@@ -3,6 +3,8 @@ package com.neitl.sms.ui
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -11,12 +13,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.neitl.sms.data.ContactInfo
 import com.neitl.sms.data.Prefs
 import com.neitl.sms.data.SmsRepository
@@ -29,21 +32,29 @@ class ComposeSmsActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private lateinit var palette: ThemePalette
     private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var allContacts: List<ContactInfo> = emptyList()
     private var prefilledBody: String = ""
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var recipientInput: EditText
-    private lateinit var contactsContainer: LinearLayout
+    private lateinit var emptyView: TextView
+    private lateinit var contactsRecycler: RecyclerView
+    private lateinit var contactsAdapter: ContactPickerAdapter
+
+    private val debouncedFilter = Runnable {
+        renderContacts(recipientInput.text?.toString().orEmpty())
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        prefs.adoptExternalThemeIfNotOverridden(intent?.getStringExtra(Prefs.EXTRA_THEME))
         palette = ThemeManager.palette(prefs.themeId)
         ThemeManager.applySystemBars(this, palette)
 
         val (recipient, body) = extractIntentData(intent)
-        prefilledBody = body.orEmpty()
+        prefilledBody = SmsUtils.sanitizeBody(body)
 
         if (!recipient.isNullOrBlank()) {
             openConversation(recipient, prefilledBody)
@@ -55,6 +66,7 @@ class ComposeSmsActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         executor.shutdown()
         super.onDestroy()
     }
@@ -62,7 +74,8 @@ class ComposeSmsActivity : AppCompatActivity() {
     private fun extractIntentData(intent: Intent?): Pair<String?, String?> {
         if (intent == null) return null to null
         val parsed = SmsUtils.parseSmsUri(intent.dataString)
-        val recipient = parsed.primaryRecipient
+        val recipients = SmsUtils.capRecipients(parsed.recipients)
+        val recipient = recipients.firstOrNull()
             ?: intent.getStringExtra("address")?.let { SmsUtils.normalizePhone(it) }?.takeIf { it.isNotBlank() }
         val body = intent.getStringExtra("sms_body")?.takeIf { it.isNotBlank() }
             ?: intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
@@ -200,24 +213,37 @@ class ComposeSmsActivity : AppCompatActivity() {
         inputRow.addView(openBtn)
         rootLayout.addView(inputRow)
 
-        val scroll = ScrollView(this).apply {
+        emptyView = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setTextColor(palette.textMuted)
+            setPadding(dp(4), dp(12), dp(4), dp(12))
+            visibility = View.GONE
+        }
+        rootLayout.addView(emptyView)
+
+        contactsAdapter = ContactPickerAdapter(palette, density) { contact ->
+            openConversation(contact.normalizedNumber, prefilledBody)
+        }
+
+        contactsRecycler = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@ComposeSmsActivity)
+            adapter = contactsAdapter
+            itemAnimator = null
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
         }
-        contactsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scroll.addView(contactsContainer)
-        rootLayout.addView(scroll)
+        rootLayout.addView(contactsRecycler)
 
         recipientInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                renderContacts(s?.toString().orEmpty())
+                mainHandler.removeCallbacks(debouncedFilter)
+                mainHandler.postDelayed(debouncedFilter, SEARCH_DEBOUNCE_MS)
             }
         })
 
@@ -226,73 +252,126 @@ class ComposeSmsActivity : AppCompatActivity() {
     }
 
     private fun loadContactsAsync() {
-        executor.execute {
-            val loaded = SmsRepository.loadContacts(this)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                allContacts = loaded
-                renderContacts(recipientInput.text?.toString().orEmpty())
+        if (executor.isShutdown) return
+        try {
+            executor.execute {
+                val loaded = SmsRepository.loadContacts(this)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    allContacts = loaded
+                    renderContacts(recipientInput.text?.toString().orEmpty())
+                }
             }
+        } catch (_: Exception) {
+            // Executor shutting down
         }
     }
 
     private fun renderContacts(query: String) {
-        contactsContainer.removeAllViews()
         val q = query.trim().lowercase(Locale.ROOT)
         val filtered = if (q.isEmpty()) {
-            allContacts.take(60)
+            allContacts.take(100)
         } else {
             val qDigits = SmsUtils.digitsOnly(q)
             allContacts.filter { c ->
                 c.name.lowercase(Locale.ROOT).contains(q) ||
                     (qDigits.isNotEmpty() && SmsUtils.digitsOnly(c.normalizedNumber).contains(qDigits))
-            }.take(60)
+            }.take(100)
         }
 
+        contactsAdapter.submitList(filtered)
         if (filtered.isEmpty()) {
-            val empty = TextView(this).apply {
-                typeface = Typeface.MONOSPACE
-                textSize = 12f
-                text = if (allContacts.isEmpty()) "Нет контактов (или введите номер выше)" else "Ничего не найдено"
-                setTextColor(palette.textMuted)
-                setPadding(dp(4), dp(12), dp(4), dp(12))
+            emptyView.visibility = View.VISIBLE
+            emptyView.text = if (allContacts.isEmpty()) {
+                "Нет контактов (или введите номер выше)"
+            } else {
+                "Ничего не найдено"
             }
-            contactsContainer.addView(empty)
-            return
+        } else {
+            emptyView.visibility = View.GONE
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private class ContactPickerAdapter(
+        private val palette: ThemePalette,
+        private val density: Float,
+        private val onClick: (ContactInfo) -> Unit
+    ) : RecyclerView.Adapter<ContactPickerAdapter.VH>() {
+
+        private val items = ArrayList<ContactInfo>()
+
+        fun submitList(newItems: List<ContactInfo>) {
+            items.clear()
+            items.addAll(newItems)
+            notifyDataSetChanged()
         }
 
-        for (c in filtered) {
-            val row = LinearLayout(this).apply {
+        override fun getItemCount(): Int = items.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val ctx = parent.context
+            val root = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 minimumHeight = dp(52)
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 background = ThemeManager.rowRippleDrawable(palette)
-                setOnClickListener { openConversation(c.normalizedNumber, prefilledBody) }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
-            val nameTv = TextView(this).apply {
+            val nameTv = TextView(ctx).apply {
                 typeface = Typeface.MONOSPACE
                 textSize = 13.5f
-                text = c.name
                 setTextColor(palette.textPrimary)
             }
-            val numTv = TextView(this).apply {
+            val numTv = TextView(ctx).apply {
                 typeface = Typeface.MONOSPACE
                 textSize = 11.5f
-                text = SmsUtils.formatPhone(c.normalizedNumber)
                 setTextColor(palette.textSecondary)
+            }
+            val div = View(ctx).apply {
+                setBackgroundColor(palette.border)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(1).coerceAtLeast(1)
+                )
             }
             row.addView(nameTv)
             row.addView(numTv)
-            contactsContainer.addView(row)
-
-            val div = View(this).apply {
-                setBackgroundColor(palette.border)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
-            }
-            contactsContainer.addView(div)
+            root.addView(row)
+            root.addView(div)
+            return VH(root, row, nameTv, numTv)
         }
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val c = items[position]
+            holder.nameTv.text = c.name
+            holder.numTv.text = SmsUtils.formatPhone(c.normalizedNumber)
+            holder.row.setOnClickListener { onClick(c) }
+        }
+
+        private fun dp(value: Int): Int = (value * density).toInt()
+
+        class VH(
+            root: View,
+            val row: LinearLayout,
+            val nameTv: TextView,
+            val numTv: TextView
+        ) : RecyclerView.ViewHolder(root)
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    companion object {
+        private const val SEARCH_DEBOUNCE_MS = 120L
+    }
 }

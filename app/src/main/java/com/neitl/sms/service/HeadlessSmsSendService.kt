@@ -21,11 +21,12 @@ class HeadlessSmsSendService : Service() {
         }
 
         val parsed = SmsUtils.parseSmsUri(intent.dataString)
-        val message = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        val rawMessage = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
             ?: parsed.body?.takeIf { it.isNotBlank() }
-        val recipients = parsed.recipients
+        val message = SmsUtils.sanitizeBody(rawMessage)
+        val recipients = SmsUtils.capRecipients(parsed.recipients)
 
-        if (recipients.isEmpty() || message.isNullOrBlank()) {
+        if (recipients.isEmpty() || message.isEmpty()) {
             stopSelf(startId)
             return START_NOT_STICKY
         }

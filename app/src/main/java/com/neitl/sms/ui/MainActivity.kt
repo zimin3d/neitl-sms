@@ -50,13 +50,12 @@ class MainActivity : AppCompatActivity() {
     private var currentQuery: String = ""
     private var receiverRegistered = false
     private var observerRegistered = false
+    private var permissionDialogPending = false
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var titleView: TextView
     private lateinit var themeBtn: TextView
     private lateinit var newBtn: TextView
-    private lateinit var defaultSmsBanner: LinearLayout
-    private lateinit var defaultSmsText: TextView
     private lateinit var defaultSmsBtn: TextView
     private lateinit var permBanner: LinearLayout
     private lateinit var permText: TextView
@@ -66,6 +65,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recyclerView: RecyclerView
     private lateinit var emptyView: TextView
     private lateinit var adapter: ThreadAdapter
+
+    private val debouncedRefresh = Runnable {
+        refreshThreads()
+    }
 
     private val defaultSmsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -77,6 +80,8 @@ class MainActivity : AppCompatActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        permissionDialogPending = false
+        SmsRepository.invalidateContactsCache()
         updateBanners()
         refreshThreads()
     }
@@ -84,20 +89,21 @@ class MainActivity : AppCompatActivity() {
     private val smsUpdatedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == SmsRepository.ACTION_SMS_UPDATED) {
-                refreshThreads()
+                scheduleRefreshThreads()
             }
         }
     }
 
     private val smsContentObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
-            refreshThreads()
+            scheduleRefreshThreads()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        prefs.adoptExternalThemeIfNotOverridden(intent?.getStringExtra(Prefs.EXTRA_THEME))
         palette = ThemeManager.palette(prefs.themeId)
         ThemeManager.applySystemBars(this, palette)
         SmsNotifier.ensureChannel(this)
@@ -105,6 +111,16 @@ class MainActivity : AppCompatActivity() {
         buildUi()
         applyTheme()
         requestMissingPermissionsIfNeeded()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (prefs.adoptExternalThemeIfNotOverridden(intent.getStringExtra(Prefs.EXTRA_THEME))) {
+            palette = ThemeManager.palette(prefs.themeId)
+            ThemeManager.applySystemBars(this, palette)
+            applyTheme()
+        }
     }
 
     override fun onStart() {
@@ -145,6 +161,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        mainHandler.removeCallbacks(debouncedRefresh)
         if (receiverRegistered) {
             try {
                 unregisterReceiver(smsUpdatedReceiver)
@@ -165,12 +182,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         executor.shutdown()
         super.onDestroy()
     }
 
     private fun buildUi() {
         val density = resources.displayMetrics.density
+        val compact = resources.configuration.screenWidthDp <= 340
         val baseH = dp(12)
         val baseV = dp(10)
 
@@ -197,24 +216,25 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(8) }
         }
 
         titleView = TextView(this).apply {
             typeface = Typeface.MONOSPACE
-            textSize = 15f
-            letterSpacing = 0.06f
+            textSize = if (compact) 14f else 15f
+            letterSpacing = 0.05f
             text = "NEITL // SMS"
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         themeBtn = TextView(this).apply {
             typeface = Typeface.MONOSPACE
-            textSize = 12f
-            text = "[ТЕМА]"
+            textSize = if (compact) 15f else 12f
+            text = if (compact) "◐" else "[ТЕМА]"
+            contentDescription = "Выбрать тему"
             gravity = Gravity.CENTER
-            minWidth = dp(48)
-            minHeight = dp(48)
+            minWidth = dp(44)
+            minHeight = dp(44)
             setPadding(dp(8), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -230,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             text = "[+ НОВЫЙ]"
             gravity = Gravity.CENTER
             minWidth = dp(48)
-            minHeight = dp(48)
+            minHeight = dp(44)
             setPadding(dp(10), 0, dp(10), 0)
             ThemeManager.attachPressScale(this)
             setOnClickListener {
@@ -243,39 +263,27 @@ class MainActivity : AppCompatActivity() {
         header.addView(newBtn)
         rootLayout.addView(header)
 
-        // Default SMS app banner
-        defaultSmsBanner = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+        // Compact 1-line Default SMS app banner matching NEITL Phone
+        defaultSmsBtn = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            text = "[→ СДЕЛАТЬ ОСНОВНЫМ SMS]"
+            gravity = Gravity.CENTER
+            minHeight = dp(44)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
-        }
-        defaultSmsText = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = 12f
-            text = "NEITL SMS не выбран приложением SMS по умолчанию"
-            setPadding(0, 0, 0, dp(8))
-        }
-        defaultSmsBtn = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = 12.5f
-            text = "[СДЕЛАТЬ ОСНОВНЫМ SMS]"
-            gravity = Gravity.CENTER
-            minHeight = dp(48)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
             ThemeManager.attachPressScale(this)
             setOnClickListener { requestDefaultSmsRole() }
         }
-        defaultSmsBanner.addView(defaultSmsText)
-        defaultSmsBanner.addView(defaultSmsBtn)
-        rootLayout.addView(defaultSmsBanner)
+        rootLayout.addView(defaultSmsBtn)
 
-        // Runtime permissions banner
+        // Runtime permissions banner (hidden while system permission modal is pending)
         permBanner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -283,17 +291,17 @@ class MainActivity : AppCompatActivity() {
         }
         permText = TextView(this).apply {
             typeface = Typeface.MONOSPACE
-            textSize = 12f
-            text = "Требуется доступ к SMS и контактам для чтения диалогов"
-            setPadding(0, 0, 0, dp(8))
+            textSize = 11.5f
+            text = "Требуется доступ к SMS и контактам"
+            setPadding(0, 0, 0, dp(6))
         }
         permBtn = TextView(this).apply {
             typeface = Typeface.MONOSPACE
-            textSize = 12.5f
+            textSize = 12f
             text = "[РАЗРЕШИТЬ ДОСТУП К SMS]"
             gravity = Gravity.CENTER
-            minHeight = dp(48)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            minHeight = dp(44)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             ThemeManager.attachPressScale(this)
             setOnClickListener { requestAllRuntimePermissions() }
         }
@@ -374,10 +382,8 @@ class MainActivity : AppCompatActivity() {
         newBtn.setTextColor(p.accent)
         newBtn.background = ThemeManager.chipDrawable(p, density, accentBorder = true)
 
-        defaultSmsBanner.background = ThemeManager.cardDrawable(p, density, strokeColor = p.warn)
-        defaultSmsText.setTextColor(p.warn)
-        defaultSmsBtn.setTextColor(p.textPrimary)
-        defaultSmsBtn.background = ThemeManager.chipDrawable(p, density, accentBorder = true)
+        defaultSmsBtn.setTextColor(p.warn)
+        defaultSmsBtn.background = ThemeManager.cardDrawable(p, density, strokeColor = p.warn, fillColor = p.chip)
 
         permBanner.background = ThemeManager.cardDrawable(p, density, strokeColor = p.danger)
         permText.setTextColor(p.danger)
@@ -395,10 +401,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateBanners() {
         val isDefault = DefaultSmsHelper.isDefaultSmsApp(this)
-        defaultSmsBanner.visibility = if (isDefault) View.GONE else View.VISIBLE
+        defaultSmsBtn.visibility = if (isDefault) View.GONE else View.VISIBLE
 
         val hasSms = SmsRepository.hasReadSmsPermission(this)
-        permBanner.visibility = if (hasSms) View.GONE else View.VISIBLE
+        permBanner.visibility = if (hasSms || permissionDialogPending) View.GONE else View.VISIBLE
     }
 
     private fun requestDefaultSmsRole() {
@@ -432,12 +438,21 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) {
+            permissionDialogPending = true
+            updateBanners()
             permissionLauncher.launch(missing.toTypedArray())
         }
     }
 
     private fun requestAllRuntimePermissions() {
+        permissionDialogPending = true
+        updateBanners()
         permissionLauncher.launch(requiredRuntimePermissions())
+    }
+
+    private fun scheduleRefreshThreads() {
+        mainHandler.removeCallbacks(debouncedRefresh)
+        mainHandler.postDelayed(debouncedRefresh, REFRESH_DEBOUNCE_MS)
     }
 
     private fun refreshThreads() {
@@ -446,13 +461,18 @@ class MainActivity : AppCompatActivity() {
             applyFilter()
             return
         }
-        executor.execute {
-            val loaded = SmsRepository.loadThreads(this)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                allThreads = loaded
-                applyFilter()
+        if (executor.isShutdown) return
+        try {
+            executor.execute {
+                val loaded = SmsRepository.loadThreads(this)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    allThreads = loaded
+                    applyFilter()
+                }
             }
+        } catch (_: Exception) {
+            // Executor shutting down
         }
     }
 
@@ -511,4 +531,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val REFRESH_DEBOUNCE_MS = 250L
+    }
 }

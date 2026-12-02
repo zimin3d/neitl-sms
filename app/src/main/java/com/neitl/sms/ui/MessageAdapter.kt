@@ -2,7 +2,6 @@ package com.neitl.sms.ui
 
 import android.graphics.Typeface
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -17,6 +16,7 @@ class MessageAdapter(
 ) : RecyclerView.Adapter<MessageAdapter.MessageViewHolder>() {
 
     private val items = ArrayList<SmsMessage>()
+    private var paletteVersion = 0
 
     fun submitList(newItems: List<SmsMessage>) {
         items.clear()
@@ -25,16 +25,31 @@ class MessageAdapter(
     }
 
     fun updatePalette(newPalette: ThemePalette) {
+        if (palette.id == newPalette.id) return
         palette = newPalette
+        paletteVersion++
         notifyDataSetChanged()
     }
 
     override fun getItemCount(): Int = items.size
 
+    override fun getItemViewType(position: Int): Int {
+        val msg = items[position]
+        return when {
+            msg.isIncoming -> VIEW_INCOMING
+            msg.isFailed -> VIEW_OUTGOING_FAILED
+            else -> VIEW_OUTGOING
+        }
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): MessageViewHolder {
         val ctx = parent.context
+        val outgoing = viewType != VIEW_INCOMING
+        val failed = viewType == VIEW_OUTGOING_FAILED
+
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = if (outgoing) Gravity.END else Gravity.START
             setPadding(dp(8), dp(4), dp(8), dp(4))
             layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -47,10 +62,19 @@ class MessageAdapter(
             setPadding(dp(12), dp(8), dp(12), dp(8))
             isClickable = true
             isLongClickable = true
+            background = ThemeManager.bubbleDrawable(palette, density, outgoing = outgoing, failed = failed)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply {
+                if (outgoing) {
+                    marginStart = dp(44)
+                    marginEnd = 0
+                } else {
+                    marginStart = 0
+                    marginEnd = dp(44)
+                }
+            }
         }
 
         val bodyView = TextView(ctx).apply {
@@ -66,6 +90,7 @@ class MessageAdapter(
         val metaView = TextView(ctx).apply {
             typeface = Typeface.MONOSPACE
             textSize = 10.5f
+            gravity = if (outgoing) Gravity.END else Gravity.START
             setPadding(0, dp(4), 0, 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -77,7 +102,7 @@ class MessageAdapter(
         bubble.addView(metaView)
         row.addView(bubble)
 
-        return MessageViewHolder(row, bubble, bodyView, metaView)
+        return MessageViewHolder(row, bubble, bodyView, metaView, viewType, paletteVersion)
     }
 
     override fun onBindViewHolder(holder: MessageViewHolder, position: Int) {
@@ -85,17 +110,15 @@ class MessageAdapter(
         val p = palette
         val outgoing = !msg.isIncoming
 
-        holder.row.gravity = if (outgoing) Gravity.END else Gravity.START
-        val lp = holder.bubble.layoutParams as LinearLayout.LayoutParams
-        if (outgoing) {
-            lp.marginStart = dp(44)
-            lp.marginEnd = 0
-        } else {
-            lp.marginStart = 0
-            lp.marginEnd = dp(44)
+        if (holder.appliedPaletteVersion != paletteVersion) {
+            holder.bubble.background = ThemeManager.bubbleDrawable(
+                p,
+                density,
+                outgoing = outgoing,
+                failed = holder.viewType == VIEW_OUTGOING_FAILED
+            )
+            holder.appliedPaletteVersion = paletteVersion
         }
-        holder.bubble.layoutParams = lp
-        holder.bubble.background = ThemeManager.bubbleDrawable(p, density, outgoing = outgoing, failed = msg.isFailed)
 
         holder.bodyView.text = msg.body
         holder.bodyView.setTextColor(p.textPrimary)
@@ -116,7 +139,6 @@ class MessageAdapter(
                 else -> p.textMuted
             }
         )
-        holder.metaView.gravity = if (outgoing) Gravity.END else Gravity.START
 
         holder.bubble.setOnLongClickListener {
             onLongClick(msg)
@@ -130,6 +152,14 @@ class MessageAdapter(
         val row: LinearLayout,
         val bubble: LinearLayout,
         val bodyView: TextView,
-        val metaView: TextView
+        val metaView: TextView,
+        val viewType: Int,
+        var appliedPaletteVersion: Int
     ) : RecyclerView.ViewHolder(row)
+
+    companion object {
+        private const val VIEW_INCOMING = 0
+        private const val VIEW_OUTGOING = 1
+        private const val VIEW_OUTGOING_FAILED = 2
+    }
 }
