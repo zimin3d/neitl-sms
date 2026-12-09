@@ -15,7 +15,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
+import android.app.Activity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -27,7 +27,7 @@ import com.neitl.sms.util.SmsUtils
 import java.util.Locale
 import java.util.concurrent.Executors
 
-class ComposeSmsActivity : AppCompatActivity() {
+class ComposeSmsActivity : Activity() {
 
     private lateinit var prefs: Prefs
     private lateinit var palette: ThemePalette
