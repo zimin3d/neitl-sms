@@ -104,23 +104,37 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         prefs.adoptExternalThemeIfNotOverridden(intent?.getStringExtra(Prefs.EXTRA_THEME))
+        prefs.adoptSyncedTypography(intent)
         palette = ThemeManager.palette(prefs.themeId)
         ThemeManager.applySystemBars(this, palette)
         SmsNotifier.ensureChannel(this)
 
         buildUi()
         applyTheme()
+        applyTypography()
         requestMissingPermissionsIfNeeded()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (prefs.adoptExternalThemeIfNotOverridden(intent.getStringExtra(Prefs.EXTRA_THEME))) {
+        val themeChanged = prefs.adoptExternalThemeIfNotOverridden(intent.getStringExtra(Prefs.EXTRA_THEME))
+        val typoChanged = prefs.adoptSyncedTypography(intent)
+        if (themeChanged) {
             palette = ThemeManager.palette(prefs.themeId)
             ThemeManager.applySystemBars(this, palette)
             applyTheme()
         }
+        if (typoChanged) {
+            applyTypography()
+        }
+    }
+
+    private fun applyTypography() {
+        val scale = prefs.getFontScale()
+        val bold = prefs.isBoldText()
+        ThemeManager.applyTypography(rootLayout, scale, bold)
+        adapter.applyTypography(scale, bold)
     }
 
     override fun onStart() {

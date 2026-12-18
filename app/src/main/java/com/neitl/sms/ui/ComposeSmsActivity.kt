@@ -50,6 +50,7 @@ class ComposeSmsActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         prefs.adoptExternalThemeIfNotOverridden(intent?.getStringExtra(Prefs.EXTRA_THEME))
+        prefs.adoptSyncedTypography(intent)
         palette = ThemeManager.palette(prefs.themeId)
         ThemeManager.applySystemBars(this, palette)
 
@@ -62,6 +63,7 @@ class ComposeSmsActivity : Activity() {
         }
 
         buildPickerUi()
+        ThemeManager.applyTypography(window.decorView, prefs.getFontScale(), prefs.isBoldText())
         loadContactsAsync()
     }
 

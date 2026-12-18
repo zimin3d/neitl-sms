@@ -19,6 +19,15 @@ class ThreadAdapter(
 
     private val items = ArrayList<SmsThread>()
     private var paletteVersion = 0
+    private var fontScale: Float = 1.0f
+    private var boldText: Boolean = false
+
+    fun applyTypography(scale: Float, bold: Boolean) {
+        if (fontScale == scale && boldText == bold) return
+        fontScale = scale
+        boldText = bold
+        notifyDataSetChanged()
+    }
 
     fun submitList(newItems: List<SmsThread>) {
         items.clear()
@@ -168,6 +177,10 @@ class ThreadAdapter(
         }
 
         holder.content.setOnClickListener { onClick(item) }
+        ThemeManager.applyTypography(holder.itemView, fontScale, boldText)
+        if (hasUnread) {
+            holder.titleView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        }
     }
 
     private fun dp(value: Int): Int = (value * density).toInt()

@@ -17,6 +17,15 @@ class MessageAdapter(
 
     private val items = ArrayList<SmsMessage>()
     private var paletteVersion = 0
+    private var fontScale: Float = 1.0f
+    private var boldText: Boolean = false
+
+    fun applyTypography(scale: Float, bold: Boolean) {
+        if (fontScale == scale && boldText == bold) return
+        fontScale = scale
+        boldText = bold
+        notifyDataSetChanged()
+    }
 
     fun submitList(newItems: List<SmsMessage>) {
         items.clear()
@@ -144,6 +153,7 @@ class MessageAdapter(
             onLongClick(msg)
             true
         }
+        ThemeManager.applyTypography(holder.itemView, fontScale, boldText)
     }
 
     private fun dp(value: Int): Int = (value * density).toInt()

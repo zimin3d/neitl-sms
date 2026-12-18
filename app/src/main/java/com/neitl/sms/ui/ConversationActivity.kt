@@ -114,6 +114,8 @@ class ConversationActivity : ComponentActivity() {
         }
 
         buildUi()
+        ThemeManager.applyTypography(rootLayout, prefs.getFontScale(), prefs.isBoldText())
+        adapter.applyTypography(prefs.getFontScale(), prefs.isBoldText())
         if (!draftBody.isNullOrBlank()) {
             inputEdit.setText(draftBody)
             inputEdit.setSelection(draftBody.length)
